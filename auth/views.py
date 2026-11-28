@@ -25,7 +25,7 @@ from google.oauth2 import id_token
 
 from pickup.permissions import is_collector
 
-from .forms import PhoneOnboardingForm
+from .forms import PhoneOnboardingForm, ProfileForm
 from .models import AuthToken, GoogleIdentity, UserProfile
 
 logger = logging.getLogger(__name__)
@@ -197,6 +197,28 @@ def api_phone(request):
     profile, _ = UserProfile.objects.get_or_create(user=user)
     profile.phone_number = form.cleaned_data["phone_number"]
     profile.save(update_fields=["phone_number"])
+    return JsonResponse(_serialize_user(user))
+
+
+@csrf_exempt
+@require_POST
+def api_profile(request):
+    user = _bearer_user(request)
+    if user is None:
+        return JsonResponse({"detail": "Authentication required."}, status=401)
+
+    try:
+        payload = json.loads(request.body)
+    except (ValueError, TypeError):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+
+    form = ProfileForm(payload, user=user)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+
+    user = form.save()
     return JsonResponse(_serialize_user(user))
 
 

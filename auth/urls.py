@@ -10,5 +10,6 @@ urlpatterns = [
     path("api/me/", views.api_me, name="api_me"),
     path("api/token/", views.api_token, name="api_token"),
     path("api/phone/", views.api_phone, name="api_phone"),
+    path("api/profile/", views.api_profile, name="api_profile"),
     path("api/logout/", views.api_logout, name="api_logout"),
 ]

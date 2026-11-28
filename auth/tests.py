@@ -550,3 +550,59 @@ class ApiLogoutTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {token.key}",
         )
         self.assertEqual(me_response.status_code, 401)
+
+
+class ApiProfileTests(TestCase):
+    def test_valid_profile_updates_user_and_phone(self):
+        user = _make_user(email="profile@example.com")
+        token = AuthToken.objects.create(user=user, key="e" * 64)
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "Budi",
+                "last_name": "Santoso",
+                "phone_number": "+628123456789",
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["first_name"], "Budi")
+        self.assertEqual(data["last_name"], "Santoso")
+        self.assertEqual(data["phone_number"], "+628123456789")
+        self.assertFalse(data["needs_phone"])
+        user.refresh_from_db()
+        user.profile.refresh_from_db()
+        self.assertEqual(user.first_name, "Budi")
+        self.assertEqual(user.last_name, "Santoso")
+        self.assertEqual(user.profile.phone_number, "+628123456789")
+
+    def test_invalid_profile_returns_400(self):
+        user = _make_user(email="badprofile@example.com")
+        token = AuthToken.objects.create(user=user, key="f" * 64)
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "",
+                "last_name": "Santoso",
+                "phone_number": "abc",
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("errors", response.json())
+
+    def test_missing_bearer_returns_401(self):
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "Budi",
+                "last_name": "Santoso",
+                "phone_number": "+628123456789",
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
