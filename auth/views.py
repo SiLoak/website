@@ -10,16 +10,19 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout
 from django.db import IntegrityError, transaction
-from django.http import HttpResponseRedirect
+from django.http import HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.crypto import constant_time_compare
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import slugify
+from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
+
+from pickup.permissions import is_collector
 
 from .forms import PhoneOnboardingForm
 from .models import GoogleIdentity, UserProfile
@@ -71,6 +74,27 @@ def complete_profile(request):
     else:
         form = PhoneOnboardingForm()
     return render(request, "auth/complete_profile.html", {"form": form, "next_url": next_url})
+
+
+@require_GET
+@ensure_csrf_cookie
+def api_me(request):
+    if not request.user.is_authenticated:
+        return JsonResponse({"detail": "Authentication required."}, status=401)
+    profile = getattr(request.user, "profile", None)
+    identity = getattr(request.user, "google_identity", None)
+    return JsonResponse(
+        {
+            "id": request.user.id,
+            "email": request.user.email,
+            "first_name": request.user.first_name,
+            "last_name": request.user.last_name,
+            "phone_number": profile.phone_number if profile else "",
+            "needs_phone": profile is None or not profile.phone_number,
+            "role": "collector" if is_collector(request.user) else "giver",
+            "picture_url": identity.picture_url if identity else None,
+        }
+    )
 
 
 def logout_view(request):

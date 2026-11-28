@@ -7,4 +7,5 @@ urlpatterns = [
     path("google/callback/", views.google_callback, name="google_callback"),
     path("complete-profile/", views.complete_profile, name="complete_profile"),
     path("logout/", views.logout_view, name="logout"),
+    path("api/me/", views.api_me, name="api_me"),
 ]

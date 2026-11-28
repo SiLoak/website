@@ -1,6 +1,7 @@
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db import IntegrityError
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -356,3 +357,43 @@ class PhoneOnboardingFormTests(TestCase):
 
     def test_invalid_too_long(self):
         self.assertFalse(self._get_form("+62" + "1" * 16).is_valid())
+
+
+class ApiMeTests(TestCase):
+    def test_anonymous_returns_401(self):
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
+
+    def test_authenticated_giver_without_phone(self):
+        user = _make_user(email="giver@example.com")
+        user.first_name = "Budi"
+        user.save(update_fields=["first_name"])
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["id"], user.id)
+        self.assertEqual(data["email"], "giver@example.com")
+        self.assertEqual(data["first_name"], "Budi")
+        self.assertEqual(data["role"], "giver")
+        self.assertTrue(data["needs_phone"])
+        self.assertEqual(data["phone_number"], "")
+
+    def test_collector_role(self):
+        user = _make_user(email="collector@example.com")
+        collector_group, _ = Group.objects.get_or_create(name="Collector")
+        user.groups.add(collector_group)
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["role"], "collector")
+
+    def test_user_with_phone_does_not_need_phone(self):
+        user = _make_user(email="phone@example.com", phone="+628123")
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["needs_phone"])
+        self.assertEqual(data["phone_number"], "+628123")
