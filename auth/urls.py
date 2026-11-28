@@ -8,4 +8,7 @@ urlpatterns = [
     path("complete-profile/", views.complete_profile, name="complete_profile"),
     path("logout/", views.logout_view, name="logout"),
     path("api/me/", views.api_me, name="api_me"),
+    path("api/token/", views.api_token, name="api_token"),
+    path("api/phone/", views.api_phone, name="api_phone"),
+    path("api/logout/", views.api_logout, name="api_logout"),
 ]

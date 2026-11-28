@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import logging
 import secrets
 import uuid
@@ -10,14 +11,14 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout
 from django.db import IntegrityError, transaction
-from django.http import HttpResponseRedirect, JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.crypto import constant_time_compare
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import slugify
-from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
+from django.views.decorators.http import require_GET, require_POST
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
@@ -25,7 +26,7 @@ from google.oauth2 import id_token
 from pickup.permissions import is_collector
 
 from .forms import PhoneOnboardingForm
-from .models import GoogleIdentity, UserProfile
+from .models import AuthToken, GoogleIdentity, UserProfile
 
 logger = logging.getLogger(__name__)
 
@@ -76,25 +77,137 @@ def complete_profile(request):
     return render(request, "auth/complete_profile.html", {"form": form, "next_url": next_url})
 
 
+def _serialize_user(user):
+    profile = getattr(user, "profile", None)
+    identity = getattr(user, "google_identity", None)
+    return {
+        "id": user.id,
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "phone_number": profile.phone_number if profile else "",
+        "needs_phone": profile is None or not profile.phone_number,
+        "role": "collector" if is_collector(user) else "giver",
+        "picture_url": identity.picture_url if identity else None,
+    }
+
+
+def _bearer_token(request):
+    header = request.headers.get("Authorization")
+    if not header or not header.startswith("Bearer "):
+        return None
+    key = header[7:].strip()
+    if not key:
+        return None
+    return AuthToken.objects.select_related("user").filter(key=key).first()
+
+
+def _bearer_user(request):
+    token = _bearer_token(request)
+    if token is None or not token.user.is_active:
+        return None
+    return token.user
+
+
 @require_GET
 @ensure_csrf_cookie
 def api_me(request):
-    if not request.user.is_authenticated:
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        user = _bearer_user(request)
+        if user is None:
+            return JsonResponse({"detail": "Authentication required."}, status=401)
+    elif request.user.is_authenticated:
+        user = request.user
+    else:
         return JsonResponse({"detail": "Authentication required."}, status=401)
-    profile = getattr(request.user, "profile", None)
-    identity = getattr(request.user, "google_identity", None)
-    return JsonResponse(
-        {
-            "id": request.user.id,
-            "email": request.user.email,
-            "first_name": request.user.first_name,
-            "last_name": request.user.last_name,
-            "phone_number": profile.phone_number if profile else "",
-            "needs_phone": profile is None or not profile.phone_number,
-            "role": "collector" if is_collector(request.user) else "giver",
-            "picture_url": identity.picture_url if identity else None,
-        }
-    )
+    return JsonResponse(_serialize_user(user))
+
+
+@csrf_exempt
+@require_POST
+def api_token(request):
+    client_id = getattr(settings, "GOOGLE_OAUTH_CLIENT_ID", "")
+    if not client_id:
+        return JsonResponse({"detail": "Google OAuth is not configured."}, status=503)
+
+    try:
+        payload = json.loads(request.body)
+    except (ValueError, TypeError):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+
+    raw_token = payload.get("id_token")
+    if not isinstance(raw_token, str) or not raw_token.strip():
+        return JsonResponse({"detail": "Missing id_token."}, status=400)
+
+    try:
+        claims = id_token.verify_oauth2_token(
+            raw_token,
+            GoogleRequest(),
+            audience=client_id,
+            clock_skew_in_seconds=60,
+        )
+    except (requests.RequestException, ValueError, KeyError, TypeError, GoogleAuthError):
+        return JsonResponse({"detail": "Invalid or expired Google ID token."}, status=400)
+
+    if (
+        not claims.get("sub")
+        or not claims.get("email")
+        or claims.get("email_verified") not in (True, "true")
+    ):
+        return JsonResponse({"detail": "Verified Google email is required."}, status=400)
+
+    try:
+        user = _get_or_create_user(claims)
+    except ValueError:
+        return JsonResponse({"detail": "Account cannot be linked."}, status=400)
+    except IntegrityError:
+        identity = GoogleIdentity.objects.select_related("user").filter(subject=claims["sub"]).first()
+        if identity is None:
+            return JsonResponse({"detail": "Account cannot be linked."}, status=400)
+        user = identity.user
+
+    if not user.is_active:
+        return JsonResponse({"detail": "Account is inactive."}, status=403)
+
+    token = AuthToken.objects.create(user=user, key=secrets.token_hex(32))
+    return JsonResponse({"token": token.key, "user": _serialize_user(user)})
+
+
+@csrf_exempt
+@require_POST
+def api_phone(request):
+    user = _bearer_user(request)
+    if user is None:
+        return JsonResponse({"detail": "Authentication required."}, status=401)
+
+    try:
+        payload = json.loads(request.body)
+    except (ValueError, TypeError):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"detail": "Invalid JSON body."}, status=400)
+
+    form = PhoneOnboardingForm(payload)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+
+    profile, _ = UserProfile.objects.get_or_create(user=user)
+    profile.phone_number = form.cleaned_data["phone_number"]
+    profile.save(update_fields=["phone_number"])
+    return JsonResponse(_serialize_user(user))
+
+
+@csrf_exempt
+@require_POST
+def api_logout(request):
+    token = _bearer_token(request)
+    if token is None or not token.user.is_active:
+        return JsonResponse({"detail": "Authentication required."}, status=401)
+    token.delete()
+    return HttpResponse(status=204)
 
 
 def logout_view(request):
