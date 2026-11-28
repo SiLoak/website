@@ -1,11 +1,12 @@
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db import IntegrityError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .models import GoogleIdentity, UserProfile
+from .models import AuthToken, GoogleIdentity, UserProfile
 from .views import OAUTH_SESSION_KEY
 
 User = get_user_model()
@@ -356,3 +357,252 @@ class PhoneOnboardingFormTests(TestCase):
 
     def test_invalid_too_long(self):
         self.assertFalse(self._get_form("+62" + "1" * 16).is_valid())
+
+
+class ApiMeTests(TestCase):
+    def test_anonymous_returns_401(self):
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
+
+    def test_authenticated_giver_without_phone(self):
+        user = _make_user(email="giver@example.com")
+        user.first_name = "Budi"
+        user.save(update_fields=["first_name"])
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["id"], user.id)
+        self.assertEqual(data["email"], "giver@example.com")
+        self.assertEqual(data["first_name"], "Budi")
+        self.assertEqual(data["role"], "giver")
+        self.assertTrue(data["needs_phone"])
+        self.assertEqual(data["phone_number"], "")
+
+    def test_collector_role(self):
+        user = _make_user(email="collector@example.com")
+        collector_group, _ = Group.objects.get_or_create(name="Collector")
+        user.groups.add(collector_group)
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["role"], "collector")
+
+    def test_user_with_phone_does_not_need_phone(self):
+        user = _make_user(email="phone@example.com", phone="+628123")
+        self.client.force_login(user)
+        response = self.client.get(reverse("api_me"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["needs_phone"])
+        self.assertEqual(data["phone_number"], "+628123")
+
+
+@override_settings(**OAUTH_SETTINGS)
+class ApiTokenTests(TestCase):
+    def _post_token(self, claims_override=None, side_effect=None):
+        claims = {
+            "sub": "google-mobile-sub-1",
+            "email": "mobile@example.com",
+            "email_verified": True,
+            "given_name": "Siti",
+            "family_name": "Rahma",
+            "picture": "https://example.com/pic.jpg",
+        }
+        if claims_override:
+            claims.update(claims_override)
+
+        verify_kwargs = {"side_effect": side_effect} if side_effect else {"return_value": claims}
+        with (
+            patch("auth.views.id_token.verify_oauth2_token", **verify_kwargs),
+            patch("auth.views.GoogleRequest"),
+        ):
+            return self.client.post(
+                reverse("api_token"),
+                data={"id_token": "valid-google-id-token"},
+                content_type="application/json",
+            )
+
+    def test_valid_id_token_returns_token_and_user(self):
+        response = self._post_token()
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        token = data["token"]
+        self.assertEqual(len(token), 64)
+        self.assertRegex(token, r"^[0-9a-f]{64}$")
+        self.assertTrue(AuthToken.objects.filter(key=token).exists())
+        user_data = data["user"]
+        self.assertEqual(user_data["email"], "mobile@example.com")
+        self.assertEqual(user_data["first_name"], "Siti")
+        self.assertEqual(user_data["last_name"], "Rahma")
+        self.assertEqual(user_data["picture_url"], "https://example.com/pic.jpg")
+        self.assertEqual(user_data["role"], "giver")
+        self.assertTrue(user_data["needs_phone"])
+
+    def test_invalid_id_token_returns_400(self):
+        response = self._post_token(side_effect=ValueError("invalid token"))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    def test_unverified_email_returns_400(self):
+        response = self._post_token(claims_override={"email_verified": False})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    def test_malformed_json_returns_400(self):
+        response = self.client.post(
+            reverse("api_token"),
+            data="{not-json",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    def test_get_method_not_allowed(self):
+        response = self.client.get(reverse("api_token"))
+        self.assertEqual(response.status_code, 405)
+
+
+class ApiMeBearerTests(TestCase):
+    def test_valid_bearer_returns_200_and_user_payload(self):
+        user = _make_user(email="bearer@example.com", phone="+628123456789")
+        user.first_name = "Andi"
+        user.save(update_fields=["first_name"])
+        token = AuthToken.objects.create(user=user, key="a" * 64)
+        response = self.client.get(
+            reverse("api_me"),
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["id"], user.id)
+        self.assertEqual(data["email"], "bearer@example.com")
+        self.assertEqual(data["first_name"], "Andi")
+        self.assertEqual(data["phone_number"], "+628123456789")
+        self.assertFalse(data["needs_phone"])
+        self.assertEqual(data["role"], "giver")
+
+    def test_invalid_bearer_returns_401(self):
+        user = _make_user(email="session@example.com")
+        self.client.force_login(user)
+        response = self.client.get(
+            reverse("api_me"),
+            HTTP_AUTHORIZATION="Bearer invalid-token",
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
+
+
+class ApiPhoneTests(TestCase):
+    def test_valid_phone_persists_and_returns_needs_phone_false(self):
+        user = _make_user(email="onboard@example.com")
+        token = AuthToken.objects.create(user=user, key="b" * 64)
+        response = self.client.post(
+            reverse("api_phone"),
+            data={"phone_number": "+628123456789"},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["needs_phone"])
+        self.assertEqual(data["phone_number"], "+628123456789")
+        profile = UserProfile.objects.get(user=user)
+        self.assertEqual(profile.phone_number, "+628123456789")
+
+    def test_invalid_phone_returns_400(self):
+        user = _make_user(email="badphone@example.com")
+        token = AuthToken.objects.create(user=user, key="c" * 64)
+        response = self.client.post(
+            reverse("api_phone"),
+            data={"phone_number": "abc"},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("errors", response.json())
+
+    def test_missing_bearer_returns_401(self):
+        response = self.client.post(
+            reverse("api_phone"),
+            data={"phone_number": "+628123456789"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
+
+
+class ApiLogoutTests(TestCase):
+    def test_logout_deletes_token_and_subsequent_me_returns_401(self):
+        user = _make_user(email="logout@example.com")
+        token = AuthToken.objects.create(user=user, key="d" * 64)
+        response = self.client.post(
+            reverse("api_logout"),
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        self.assertFalse(AuthToken.objects.filter(key=token.key).exists())
+
+        me_response = self.client.get(
+            reverse("api_me"),
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(me_response.status_code, 401)
+
+
+class ApiProfileTests(TestCase):
+    def test_valid_profile_updates_user_and_phone(self):
+        user = _make_user(email="profile@example.com")
+        token = AuthToken.objects.create(user=user, key="e" * 64)
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "Budi",
+                "last_name": "Santoso",
+                "phone_number": "+628123456789",
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["first_name"], "Budi")
+        self.assertEqual(data["last_name"], "Santoso")
+        self.assertEqual(data["phone_number"], "+628123456789")
+        self.assertFalse(data["needs_phone"])
+        user.refresh_from_db()
+        user.profile.refresh_from_db()
+        self.assertEqual(user.first_name, "Budi")
+        self.assertEqual(user.last_name, "Santoso")
+        self.assertEqual(user.profile.phone_number, "+628123456789")
+
+    def test_invalid_profile_returns_400(self):
+        user = _make_user(email="badprofile@example.com")
+        token = AuthToken.objects.create(user=user, key="f" * 64)
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "",
+                "last_name": "Santoso",
+                "phone_number": "abc",
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token.key}",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("errors", response.json())
+
+    def test_missing_bearer_returns_401(self):
+        response = self.client.post(
+            reverse("api_profile"),
+            data={
+                "first_name": "Budi",
+                "last_name": "Santoso",
+                "phone_number": "+628123456789",
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("detail", response.json())
