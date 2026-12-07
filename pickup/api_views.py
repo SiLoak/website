@@ -21,8 +21,11 @@ from pickup.serializers import (
   PickupWeighingSerializer,
 )
 from pickup.views import VALID_SCOPES, _apply_filters, _get_accessible_pickup
+from pickup.authentication import BearerTokenAuthentication
 
 Status = PickupRequest.Status
+
+API_AUTHENTICATION = [BearerTokenAuthentication, SessionAuthentication]
 
 # ---------- Helper ----------
 
@@ -50,7 +53,7 @@ def _transition(request, pickup_id, new_status, note="", collector=None):
 # ---------- Giver ----------
 
 @api_view(["GET", "HEAD", "POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated, IsGiver])
 def pickup_list(request):
   if request.method in ("GET", "HEAD"):
@@ -76,7 +79,7 @@ def pickup_list(request):
 # ---------- Collector ----------
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated, IsCollector])
 def collector_pickup_list(request):
   scope = request.query_params.get("scope", "mine").strip()
@@ -107,7 +110,7 @@ def collector_pickup_list(request):
 # ---------- Detail ----------
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated])
 def pickup_detail(request, pickup_id):
   return _pickup_response(request, pickup_id)
@@ -116,7 +119,7 @@ def pickup_detail(request, pickup_id):
 # ---------- Actions ----------
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated])
 def pickup_cancel(request, pickup_id):
   pickup, _, _ = _get_accessible_pickup(request.user, pickup_id)
@@ -131,7 +134,7 @@ def pickup_cancel(request, pickup_id):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated, IsCollector])
 def pickup_accept(request, pickup_id):
   return _transition(
@@ -140,7 +143,7 @@ def pickup_accept(request, pickup_id):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated])
 def pickup_status(request, pickup_id):
   pickup, _, _ = _get_accessible_pickup(request.user, pickup_id)
@@ -155,7 +158,7 @@ def pickup_status(request, pickup_id):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes(API_AUTHENTICATION)
 @permission_classes([IsAuthenticated])
 def pickup_weighing(request, pickup_id):
   pickup = get_object_or_404(
