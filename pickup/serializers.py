@@ -1,14 +1,16 @@
+import re
+from datetime import time, timedelta
+from decimal import Decimal
+
 from django.utils.html import strip_tags
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
-from datetime import time, timedelta
-from decimal import Decimal
-
 from pickup.models import PickupRequest, PickupItem, PickupStatusHistory
-from pickup.permissions import is_admin
+from pickup.permissions import is_admin, is_collector
 from pickup.services import PickupServiceError, create_pickup
+from pickup.views import COLLECTOR_ACTIONS, STATUS_PRESENTATION
 
 
 MAX_DAYS_AHEAD = 30
@@ -20,6 +22,8 @@ PROGRESS_STATUSES = (
   PickupRequest.Status.WEIGHING,
   PickupRequest.Status.FAILED,
 )
+
+PHONE_RE = re.compile(r"^\+?\d{9,15}$")
 
 
 def _display_name(user):
@@ -35,9 +39,10 @@ def _current_unit_rate(waste_type):
 # =============== READ SERIALIZERS ===============
 
 class PickupItemSerializer(serializers.ModelSerializer):
-  waste_type_name = serializers.StringRelatedField(
-    source="waste_type", read_only=True
+  waste_type_name = serializers.CharField(
+    source="waste_type.name", read_only=True
   )
+  waste_type_category = serializers.SerializerMethodField()
   estimated_subtotal = serializers.DecimalField(
     max_digits=14, decimal_places=2, read_only=True
   )
@@ -48,11 +53,15 @@ class PickupItemSerializer(serializers.ModelSerializer):
   class Meta:
     model = PickupItem
     fields = [
-      "id", "waste_type", "waste_type_name",
+      "id", "waste_type", "waste_type_name", "waste_type_category",
       "estimated_weight", "actual_weight", "unit_rate_snapshot",
       "estimated_subtotal", "actual_subtotal",
     ]
     read_only_fields = ["id", "actual_weight", "unit_rate_snapshot"]
+
+  def get_waste_type_category(self, obj):
+    category = getattr(obj.waste_type, "category", None)
+    return str(category) if category else ""
 
 
 class PickupStatusHistorySerializer(serializers.ModelSerializer):
@@ -113,6 +122,15 @@ class PickupRequestSerializer(serializers.ModelSerializer):
   is_cancellable = serializers.SerializerMethodField()
   allowed_next_statuses = serializers.SerializerMethodField()
 
+  status_message = serializers.SerializerMethodField()
+  is_owner = serializers.SerializerMethodField()
+  is_assigned = serializers.SerializerMethodField()
+  can_accept = serializers.SerializerMethodField()
+  can_see_contact = serializers.SerializerMethodField()
+  can_weigh = serializers.SerializerMethodField()
+  payout_pending = serializers.SerializerMethodField()
+  actions = serializers.SerializerMethodField()
+
   class Meta:
     model = PickupRequest
     fields = [
@@ -127,8 +145,9 @@ class PickupRequestSerializer(serializers.ModelSerializer):
       "items",
       "estimated_weight", "actual_weight",
       "estimated_reward", "actual_reward",
-      "is_cancellable",
-      "allowed_next_statuses",
+      "is_cancellable", "allowed_next_statuses",
+      "status_message", "is_owner", "is_assigned", "can_accept",
+      "can_see_contact", "can_weigh", "payout_pending", "actions",
       "created_at", "updated_at", "assigned_at", "completed_at",
       "cancelled_at", "verified_at", "verified_by", "verified_by_name",
       "status_history",
@@ -164,6 +183,38 @@ class PickupRequestSerializer(serializers.ModelSerializer):
     is_owner, _, user_is_admin = self._viewer_roles(obj)
     return obj.is_cancellable and (is_owner or user_is_admin)
 
+  def get_status_message(self, obj):
+    return STATUS_PRESENTATION[obj.status]["message"]
+
+  def get_is_owner(self, obj):
+    return self._viewer_roles(obj)[0]
+
+  def get_is_assigned(self, obj):
+    return self._viewer_roles(obj)[1]
+
+  def get_can_accept(self, obj):
+    user = self.context["request"].user
+    return (
+      is_collector(user)
+      and obj.status == PickupRequest.Status.PENDING
+      and obj.collector_id is None
+    )
+
+  def get_can_see_contact(self, obj):
+    is_owner, is_assigned, user_is_admin = self._viewer_roles(obj)
+    return is_owner or is_assigned or user_is_admin
+
+  def get_can_weigh(self, obj):
+    return self._viewer_roles(obj)[1] and obj.status == PickupRequest.Status.WEIGHING
+
+  def get_payout_pending(self, obj):
+    return obj.status == PickupRequest.Status.COMPLETED and obj.verified_at is None
+
+  def get_actions(self, obj):
+    if not self._viewer_roles(obj)[1]:
+      return []
+    return list(COLLECTOR_ACTIONS.get(obj.status, ()))
+
 
 class PickupRequestListSerializer(serializers.ModelSerializer):
   status_display = serializers.CharField(
@@ -193,7 +244,7 @@ class PickupRequestListSerializer(serializers.ModelSerializer):
       "status", "status_display",
       "giver_name", "collector_name", "item_names",
       "estimated_weight", "actual_weight", "estimated_reward",
-      "created_at", "completed_at",
+      "created_at", "completed_at", "verified_at",
     ]
     read_only_fields = fields
 
@@ -204,7 +255,7 @@ class PickupRequestListSerializer(serializers.ModelSerializer):
     return _display_name(obj.collector)
 
   def get_item_names(self, obj):
-    return [str(item.waste_type) for item in obj.items.all()]
+    return [item.waste_type.name for item in obj.items.all()]
 
 
 # =============== WRITE SERIALIZERS ===============
@@ -230,7 +281,20 @@ class PickupRequestCreateSerializer(serializers.ModelSerializer):
     return strip_tags(value).strip()
 
   def validate_contact_phone(self, value):
-    return strip_tags(value).strip()
+    cleaned = re.sub(r"[\s\-().]", "", value)
+    if cleaned and not PHONE_RE.match(cleaned):
+      raise serializers.ValidationError("Nomor telepon tidak valid.")
+    return cleaned
+
+  def validate_latitude(self, value):
+    if value is not None and not Decimal("-90") <= value <= Decimal("90"):
+      raise serializers.ValidationError("Latitude harus antara -90 dan 90.")
+    return value
+
+  def validate_longitude(self, value):
+    if value is not None and not Decimal("-180") <= value <= Decimal("180"):
+      raise serializers.ValidationError("Longitude harus antara -180 dan 180.")
+    return value
 
   def validate_scheduled_date(self, value):
     today = timezone.localdate()
