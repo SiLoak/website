@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -5,6 +6,9 @@ from unittest.mock import Mock, patch
 from django.contrib.auth import get_user_model
 from django.http import HttpResponse
 from django.test import TestCase, RequestFactory
+from django.urls import reverse
+
+from auth.models import AuthToken
 
 from wallet.models import (
     Wallet,
@@ -12,9 +16,12 @@ from wallet.models import (
     WithdrawalRequest,
     Donation,
 )
-from wallet.services import credit_wallet, record_donation
-from wallet.views import (
+from wallet.services import (
     calculate_withdrawal_fees,
+    credit_wallet,
+    record_donation,
+)
+from wallet.views import (
     withdraw_view,
     donation_view,
     wallet_index,
