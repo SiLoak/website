@@ -180,8 +180,8 @@ class PickupRequestSerializer(serializers.ModelSerializer):
     return None
 
   def get_is_cancellable(self, obj):
-    is_owner, _, user_is_admin = self._viewer_roles(obj)
-    return obj.is_cancellable and (is_owner or user_is_admin)
+    is_owner, is_assigned, user_is_admin = self._viewer_roles(obj)
+    return obj.is_cancellable and (is_owner or is_assigned or user_is_admin)
 
   def get_status_message(self, obj):
     return STATUS_PRESENTATION[obj.status]["message"]

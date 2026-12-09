@@ -37,6 +37,8 @@ def _authorize(pickup, new_status, actor):
     if new_status == Status.CANCELLED:
         if pickup.giver_id == actor.pk:
             return
+        if is_collector(actor) and pickup.collector_id == actor.pk:
+            return
     elif new_status == Status.ASSIGNED:
         if is_collector(actor):
             return
@@ -67,6 +69,13 @@ def change_status(pickup_id, new_status, actor, reason="", collector=None):
         )
     if new_status == Status.FAILED and not reason:
         raise PickupServiceError("Alasan kegagalan wajib diisi.")
+    if (
+        new_status == Status.CANCELLED
+        and not reason
+        and pickup.giver_id != actor.pk
+        and not is_admin(actor)
+    ):
+        raise PickupServiceError("Alasan pembatalan wajib diisi.")
     if new_status == Status.COMPLETED:
         items = list(pickup.items.all())
         if not items or any(item.actual_weight is None for item in items):
