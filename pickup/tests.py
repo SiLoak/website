@@ -10,7 +10,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.http import Http404
 from django.test import TestCase
-from django.urls import reverse
+from django.urls import resolve, reverse
 from django.utils import timezone
 from django.test import TestCase, override_settings
 
@@ -707,7 +707,6 @@ class PickupServiceTests(PickupTestCase):
         denied = [
             ("non-collector accepting", pending, Status.ASSIGNED, self.giver),
             ("stranger cancelling", pending, Status.CANCELLED, self.other_giver),
-            ("collector cancelling", assigned, Status.CANCELLED, self.collector),
             ("giver progressing", assigned, Status.ON_THE_WAY, self.giver),
             ("other collector progressing", assigned, Status.ON_THE_WAY, self.other_collector),
         ]
@@ -719,6 +718,23 @@ class PickupServiceTests(PickupTestCase):
                 pickup.refresh_from_db()
                 self.assertEqual(pickup.status, before)
                 self.assertFalse(pickup.status_history.exists())
+
+    def test_assigned_collector_can_cancel_with_reason(self):
+        assigned, _ = self.make_pickup(status=Status.ASSIGNED)
+
+        with self.assertRaises(services.PickupServiceError):
+            services.change_status(
+                assigned.pk, Status.CANCELLED, self.collector
+            )
+
+        cancelled = services.change_status(
+            assigned.pk, Status.CANCELLED, self.collector, reason="Kendaraan rusak"
+        )
+
+        self.assertEqual(cancelled.status, Status.CANCELLED)
+        self.assertEqual(
+            cancelled.status_history.first().note, "Kendaraan rusak"
+        )
 
     def test_admin_can_bypass_role_checks(self):
         pending, _ = self.make_pickup()
@@ -1100,3 +1116,20 @@ class PickupViewTests(PickupTestCase):
         item.refresh_from_db()
         self.assertEqual(pickup.status, Status.WEIGHING)
         self.assertIsNone(item.actual_weight)
+
+class PickupApiRouteTests(TestCase):
+    def test_api_routes_resolve_without_double_slash(self):
+        pickup_id = uuid.uuid4()
+        cases = {
+            "/api/v1/pickup/": "api:api_pickup_list",
+            "/api/v1/pickup/options/": "api:api_pickup_options",
+            "/api/v1/pickup/collector/": "api:api_collector_pickup_list",
+            f"/api/v1/pickup/{pickup_id}/": "api:api_pickup_detail",
+            f"/api/v1/pickup/{pickup_id}/cancel/": "api:api_pickup_cancel",
+            f"/api/v1/pickup/{pickup_id}/accept/": "api:api_pickup_accept",
+            f"/api/v1/pickup/{pickup_id}/status/": "api:api_pickup_status",
+            f"/api/v1/pickup/{pickup_id}/weighing/": "api:api_pickup_weighing",
+        }
+        for path, name in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(resolve(path).view_name, name)
