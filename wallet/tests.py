@@ -1087,3 +1087,25 @@ class WalletApiTests(TestCase):
             "post", reverse("wallet_api:donation_create"), {"amount": "999.99"}
         )
         self.assertEqual(response.status_code, 400)
+
+    def test_accepts_integer_amounts_as_sent_by_mobile(self):
+        donation = self.api(
+            "post",
+            reverse("wallet_api:donation_create"),
+            {"amount": 5000, "message": ""},
+        )
+        self.assertEqual(donation.status_code, 201)
+
+        withdrawal = self.api(
+            "post",
+            reverse("wallet_api:withdrawal_create"),
+            {
+                "destination_type": "bank",
+                "destination_name": "BNI",
+                "account_number": "1234567890",
+                "account_holder": "Test User",
+                "amount": 10000,
+            },
+        )
+        self.assertEqual(withdrawal.status_code, 201)
+        self.assertEqual(withdrawal.json()["total_deduction"], "10200.00")
