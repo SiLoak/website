@@ -14,9 +14,8 @@ from rest_framework.response import Response
 from auth.authentication import BearerTokenAuthentication
 from pickup.permissions import IsGiver
 
-from .models import CollectionPoint, Submission, SubmissionItem, WasteType
+from .models import Submission, SubmissionItem, WasteType
 from .serializers import (
-    CollectionPointSerializer,
     SubmissionSerializer,
     SubmissionWriteSerializer,
     WasteTypeSerializer,
@@ -74,14 +73,6 @@ def waste_type_list(request):
 def waste_type_detail(request, pk):
     waste_type = get_object_or_404(WasteType, pk=pk, is_active=True)
     return Response(WasteTypeSerializer(waste_type).data)
-
-
-@api_view(["GET"])
-@authentication_classes(API_AUTHENTICATION)
-@permission_classes(API_PERMISSIONS)
-def collection_point_list(request):
-    points = CollectionPoint.objects.filter(is_active=True).order_by("name")
-    return Response(CollectionPointSerializer(points, many=True).data)
 
 
 @api_view(["GET", "POST"])
