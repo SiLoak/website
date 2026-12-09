@@ -131,6 +131,7 @@ class WasteSubmissionFlowTests(TestCase):
         payload.update(
             {
                 "delivery_method": "minta_dijemput",
+                "pickup_address": "Jl. Mawar No. 12, Pasar Minggu",
                 "address_detail": "Jl. Mawar No. 12, gerbang hijau",
                 "contact_phone": "081234567890",
                 "latitude": "",
@@ -149,7 +150,8 @@ class WasteSubmissionFlowTests(TestCase):
             reverse("pickup:show_pickup_detail", kwargs={"pickup_id": pickup.pk}),
         )
         self.assertEqual(pickup.status, PickupRequest.Status.PENDING)
-        self.assertEqual(pickup.pickup_address, payload["address_detail"])
+        self.assertEqual(pickup.pickup_address, "Jl. Mawar No. 12, Pasar Minggu")
+        self.assertEqual(pickup.address_detail, "Jl. Mawar No. 12, gerbang hijau")
         self.assertEqual(pickup.items.get().unit_rate_snapshot, self.waste_type.rate_per_kg)
         self.assertFalse(Submission.objects.filter(user=self.user).exists())
 
