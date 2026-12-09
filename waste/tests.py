@@ -1,9 +1,12 @@
+import json
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.test import TestCase
-from django.urls import reverse
+from django.urls import resolve, reverse
 
+from auth.models import AuthToken
 from pickup.models import PickupRequest
 from .models import CollectionPoint, Submission, SubmissionItem, WasteType
 
@@ -131,6 +134,7 @@ class WasteSubmissionFlowTests(TestCase):
         payload.update(
             {
                 "delivery_method": "minta_dijemput",
+                "pickup_address": "Jl. Mawar No. 12, Pasar Minggu",
                 "address_detail": "Jl. Mawar No. 12, gerbang hijau",
                 "contact_phone": "081234567890",
                 "latitude": "",
@@ -149,7 +153,8 @@ class WasteSubmissionFlowTests(TestCase):
             reverse("pickup:show_pickup_detail", kwargs={"pickup_id": pickup.pk}),
         )
         self.assertEqual(pickup.status, PickupRequest.Status.PENDING)
-        self.assertEqual(pickup.pickup_address, payload["address_detail"])
+        self.assertEqual(pickup.pickup_address, "Jl. Mawar No. 12, Pasar Minggu")
+        self.assertEqual(pickup.address_detail, "Jl. Mawar No. 12, gerbang hijau")
         self.assertEqual(pickup.items.get().unit_rate_snapshot, self.waste_type.rate_per_kg)
         self.assertFalse(Submission.objects.filter(user=self.user).exists())
 
@@ -345,3 +350,280 @@ class WasteSubmissionFlowTests(TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertContains(detail, "Berat aktual")
         self.assertContains(detail, "2,25 kg")
+
+
+class WasteApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(
+            username="api-giver", email="api-giver@example.com", password="secret"
+        )
+        self.other_user = User.objects.create_user(
+            username="api-other", email="api-other@example.com", password="secret"
+        )
+        collector = User.objects.create_user(
+            username="api-collector",
+            email="api-collector@example.com",
+            password="secret",
+        )
+        giver_group, _ = Group.objects.get_or_create(name="Giver")
+        collector_group, _ = Group.objects.get_or_create(name="Collector")
+        self.user.groups.set([giver_group])
+        self.other_user.groups.set([giver_group])
+        collector.groups.set([collector_group])
+        self.collector = collector
+
+        self.waste_type = WasteType.objects.create(
+            name="Kardus API", rate_per_kg=Decimal("5000.00"), category="Kertas"
+        )
+        self.point = CollectionPoint.objects.create(
+            name="Depo API",
+            address="Jl. Raya Pasar Minggu No. 14",
+            operating_hours="08.00 - 16.00 WIB",
+            latitude=Decimal("-6.284000"),
+            longitude=Decimal("106.845000"),
+        )
+        self.token = AuthToken.objects.create(user=self.user, key="giver-token")
+        self.other_token = AuthToken.objects.create(
+            user=self.other_user, key="other-token"
+        )
+        self.collector_token = AuthToken.objects.create(
+            user=self.collector, key="collector-token"
+        )
+
+    def api(self, method, url, payload=None, token=None):
+        return getattr(self.client, method)(
+            url,
+            data=json.dumps(payload) if payload is not None else None,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token or self.token.key}",
+        )
+
+    def draft(self, weight="2.50", waste_type=None, point=None):
+        return {
+            "collection_point": (point or self.point).pk,
+            "incentive_allocation": "wallet",
+            "items": [
+                {
+                    "waste_type": (waste_type or self.waste_type).pk,
+                    "estimated_weight": weight,
+                }
+            ],
+        }
+
+    def test_api_routes_resolve_without_double_slash(self):
+        cases = {
+            "/api/v1/waste/types/": "waste_api:waste_type_list",
+            f"/api/v1/waste/types/{self.waste_type.pk}/": "waste_api:waste_type_detail",
+            "/api/v1/waste/submissions/": "waste_api:submission_list",
+            "/api/v1/waste/submissions/history/": "waste_api:submission_history",
+            "/api/v1/waste/submissions/1/": "waste_api:submission_detail",
+        }
+        for path, name in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(resolve(path).view_name, name)
+
+    def test_requires_bearer_token(self):
+        response = self.client.get(reverse("waste_api:submission_list"))
+        self.assertEqual(response.status_code, 401)
+
+    def test_type_list_exposes_rate_per_kg(self):
+        response = self.api("get", reverse("waste_api:waste_type_list"))
+
+        self.assertEqual(response.status_code, 200)
+        entry = next(
+            item
+            for item in response.json()
+            if item["id"] == self.waste_type.pk
+        )
+        self.assertEqual(
+            entry,
+            {
+                "id": self.waste_type.pk,
+                "name": "Kardus API",
+                "category": "Kertas",
+                "rate_per_kg": "5000.00",
+                "is_active": True,
+            },
+        )
+
+    def test_create_returns_mobile_contract_shape(self):
+        response = self.api(
+            "post", reverse("waste_api:submission_list"), self.draft()
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(body["incentive_allocation"], "wallet")
+        self.assertEqual(body["collection_point"]["name"], "Depo API")
+        self.assertEqual(body["collection_point_id"], self.point.pk)
+        self.assertEqual(body["estimated_weight"], "2.50")
+        self.assertEqual(body["estimated_reward"], "12500.00")
+        self.assertIsNone(body["actual_weight"])
+        self.assertIsNone(body["actual_reward"])
+
+        item = body["items"][0]
+        self.assertEqual(item["waste_type"]["id"], self.waste_type.pk)
+        self.assertEqual(item["waste_type"]["rate_per_kg"], "5000.00")
+        self.assertEqual(item["waste_type_id"], self.waste_type.pk)
+        self.assertEqual(item["estimated_weight"], "2.50")
+        self.assertEqual(item["unit_rate_snapshot"], "5000.00")
+        self.assertEqual(item["estimated_subtotal"], "12500.00")
+
+    def test_submission_list_and_detail_are_scoped_to_owner(self):
+        created = self.api(
+            "post", reverse("waste_api:submission_list"), self.draft()
+        ).json()
+        detail_url = reverse(
+            "waste_api:submission_detail", kwargs={"pk": created["id"]}
+        )
+
+        self.assertEqual(
+            len(self.api("get", reverse("waste_api:submission_list")).json()), 1
+        )
+        self.assertEqual(self.api("get", detail_url).status_code, 200)
+        self.assertEqual(
+            self.api(
+                "get", detail_url, token=self.other_token.key
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.api("get", reverse("waste_api:submission_list"), token=self.other_token.key).json(),
+            [],
+        )
+
+    def test_update_replaces_items_and_keeps_snapshot(self):
+        created = self.api(
+            "post", reverse("waste_api:submission_list"), self.draft()
+        ).json()
+        other_type = WasteType.objects.create(
+            name="Botol API", rate_per_kg=Decimal("8000.00")
+        )
+        url = reverse(
+            "waste_api:submission_detail", kwargs={"pk": created["id"]}
+        )
+
+        response = self.api(
+            "patch",
+            url,
+            {
+                "collection_point": self.point.pk,
+                "incentive_allocation": "donation",
+                "items": [
+                    {"waste_type": other_type.pk, "estimated_weight": "1.25"}
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["incentive_allocation"], "donation")
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["items"][0]["waste_type"]["id"], other_type.pk)
+        self.assertEqual(body["items"][0]["unit_rate_snapshot"], "8000.00")
+        self.assertEqual(body["estimated_reward"], "10000.00")
+
+    def test_updating_an_existing_type_keeps_its_snapshot(self):
+        created = self.api(
+            "post", reverse("waste_api:submission_list"), self.draft()
+        ).json()
+        WasteType.objects.filter(pk=self.waste_type.pk).update(
+            rate_per_kg=Decimal("9000.00")
+        )
+        url = reverse(
+            "waste_api:submission_detail", kwargs={"pk": created["id"]}
+        )
+
+        response = self.api(
+            "patch", url, self.draft(weight="3.00")
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["items"][0]["unit_rate_snapshot"], "5000.00"
+        )
+
+    def test_cancel_only_applies_to_pending(self):
+        created = self.api(
+            "post", reverse("waste_api:submission_list"), self.draft()
+        ).json()
+        url = reverse(
+            "waste_api:submission_detail", kwargs={"pk": created["id"]}
+        )
+
+        self.assertEqual(self.api("delete", url).status_code, 204)
+        submission = Submission.objects.get(pk=created["id"])
+        self.assertEqual(submission.status, Submission.Status.CANCELED)
+        self.assertIsNotNone(submission.canceled_at)
+
+        self.assertEqual(self.api("delete", url).status_code, 409)
+        self.assertEqual(
+            self.api("patch", url, self.draft()).status_code, 409
+        )
+
+    def test_create_rejects_duplicate_and_oversized_item_lists(self):
+        duplicate = self.draft()
+        duplicate["items"].append(
+            {"waste_type": self.waste_type.pk, "estimated_weight": "1.00"}
+        )
+        response = self.api(
+            "post", reverse("waste_api:submission_list"), duplicate
+        )
+        self.assertEqual(response.status_code, 400)
+
+        extra = [
+            WasteType.objects.create(
+                name=f"Tipe {index}", rate_per_kg=Decimal("1000.00")
+            )
+            for index in range(7)
+        ]
+        oversized = self.draft()
+        oversized["items"] = [
+            {"waste_type": waste_type.pk, "estimated_weight": "1.00"}
+            for waste_type in extra
+        ]
+        response = self.api(
+            "post", reverse("waste_api:submission_list"), oversized
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Submission.objects.count(), 0)
+
+    def test_create_rejects_inactive_inputs(self):
+        inactive_type = WasteType.objects.create(
+            name="Nonaktif", rate_per_kg=Decimal("1000.00"), is_active=False
+        )
+        response = self.api(
+            "post",
+            reverse("waste_api:submission_list"),
+            self.draft(waste_type=inactive_type),
+        )
+        self.assertEqual(response.status_code, 400)
+
+        inactive_point = CollectionPoint.objects.create(
+            name="Depo Nonaktif", address="Jl. Tutup", is_active=False
+        )
+        response = self.api(
+            "post",
+            reverse("waste_api:submission_list"),
+            self.draft(point=inactive_point),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_collector_is_denied(self):
+        response = self.api(
+            "post",
+            reverse("waste_api:submission_list"),
+            self.draft(),
+            token=self.collector_token.key,
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_history_lists_submissions(self):
+        self.api("post", reverse("waste_api:submission_list"), self.draft())
+
+        response = self.api("get", reverse("waste_api:submission_history"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 1)
