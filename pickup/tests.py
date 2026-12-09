@@ -1133,3 +1133,19 @@ class PickupApiRouteTests(TestCase):
         for path, name in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(resolve(path).view_name, name)
+
+
+class PickupApiListFieldTests(PickupTestCase):
+    def test_pickup_list_exposes_rewards_and_created_at(self):
+        self.make_pickup(status=Status.COMPLETED)
+        self.client.force_login(self.giver)
+
+        response = self.client.get(reverse("api:api_pickup_list"))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIn("estimated_reward", body[0])
+        self.assertIn("actual_reward", body[0])
+        self.assertIn("created_at", body[0])
+        self.assertIsNotNone(body[0]["estimated_reward"])
+        self.assertIsNotNone(body[0]["actual_reward"])
