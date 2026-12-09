@@ -1,5 +1,7 @@
-{% extends "base.html" %} {% load static %} {% block title %}Beranda Collector ·
-SiLoak{% endblock %} {% block content %}
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Beranda Collector · SiLoak{% endblock %}
+{% block content %}
 <div
   id="pickup-config"
   data-base-endpoint="{% url 'pickup:get_collector_pickup_json' %}"
@@ -30,19 +32,6 @@ SiLoak{% endblock %} {% block content %}
               id="hello-submsg"
               class="font-body-lg text-body-lg text-text-body mt-1"
             ></p>
-          </div>
-          <div
-            class="inline-flex items-center gap-space-xs bg-surface-card px-space-md py-2 rounded-full shadow-sm text-text-body font-label-md text-label-md"
-          >
-            <span
-              class="w-2 h-2 rounded-full bg-status-success-text animate-pulse"
-            ></span>
-            <span
-              >Wilayah tugas:
-              <strong class="text-text-primary font-semibold"
-                >Pasar Minggu, Jakarta Selatan</strong
-              >
-            </span>
           </div>
         </div>
 
@@ -339,6 +328,8 @@ SiLoak{% endblock %} {% block content %}
     </div>
   </div>
 </main>
-{% include "components/footer.html" %} {% endblock %} {% block extra_js %}
-<script src="{% static 'js/dashboard_collector.js' %}" defer></script>
+{% include "components/footer.html" %}
+{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'js/dashboard_collector.js' %}" defer></script>
 {% endblock %}

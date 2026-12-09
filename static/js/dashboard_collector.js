@@ -216,7 +216,7 @@ function buildNewPickupRowElement(item) {
   const newPickupId = item.pk;
 
   const articleElement = document.createElement("article");
-  articleElement.className = "h-16 flex items-center justify-between py-2 transition-colors hover:bg-surface-soft/40 px-2 rounded-lg -mx-2"
+  articleElement.className = "new-pickup-row h-16 flex items-center justify-between py-2 transition-colors hover:bg-surface-soft/40 px-2 rounded-lg -mx-2"
 
   const detailUrl = DETAIL_URL_TEMPLATE.replace('00000000-0000-0000-0000-000000000000', newPickupId);
   const acceptUrl = ACCEPT_URL_TEMPLATE.replace('00000000-0000-0000-0000-000000000000', newPickupId);
@@ -297,7 +297,7 @@ async function fetchPickupList() {
     todaysPickupsStatCard.textContent = `${todaysCompletedPickups} selesai • ${todaysActivePickups} aktif • ${todaysWaitingPickups} menunggu`;
     todaysWeightCard.textContent = `Dari ${todaysCompletedPickups} pick up selesai`;
 
-    pickupsCount.textContent = `${pickupData.length} tugas`;
+    pickupsCount.textContent = `${activePickups.length} tugas`;
     helloSubmsg.textContent = `Ada ${todaysPickups.length - todaysCompletedPickups} tugas jemput yang belum selesai hari ini.`
   } catch (error) {
     if (error.name === 'AbortError') return;
@@ -305,26 +305,6 @@ async function fetchPickupList() {
     displayPickupSection({ showError: true });
   }
 }
-
-newPickupGridContainer.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-accept-url]");
-  if (!button) return;
-  button.disabled = true;
-  try {
-    const response = await fetch(button.dataset.acceptUrl, {
-      method: "POST",
-      headers: { "X-CSRFToken": CSRF_TOKEN, "Accept": "application/json" },
-      mode: "same-origin",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Pickup tidak dapat diterima.");
-    await Promise.all([fetchPickupList(), fetchNewPickupList()]);
-  } catch (error) {
-    newErrorState.textContent = error.message || "Pickup tidak dapat diterima.";
-    displayNewPickupSection({ showError: true });
-    button.disabled = false;
-  }
-});
 
 // fetch new pickup list
 async function fetchNewPickupList() {

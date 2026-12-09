@@ -101,14 +101,12 @@
                 {{ pickup.get_time_slot_display }}
               </dd>
             </div>
-            {% if pickup.pickup_address %}
             <div class="sm:col-span-2">
               <dt class="text-text-body">Alamat</dt>
               <dd class="mt-1 text-text-primary">
                 {{ pickup.pickup_address }}
               </dd>
             </div>
-            {% endif %}
             <div class="sm:col-span-2">
               <dt class="text-text-body">Detail alamat dan patokan</dt>
               <dd class="mt-1 text-text-primary">
@@ -481,6 +479,12 @@
 </main>
 {% include "components/footer.html" %}
 
+{% endblock %}
+
+{% block extra_js %}
+
+<script src="{% static 'js/dashboard_collector.js' %}" defer></script>
+
 <script>
   (function () {
     const csrfToken = "{{ csrf_token }}";
@@ -568,6 +572,7 @@
           );
           if (result.ok) {
             window.location.reload();
+            fetchPickupList();
             return;
           }
 
@@ -597,4 +602,5 @@
     }
   })();
 </script>
+
 {% endblock %}
