@@ -13,6 +13,7 @@ from pickup import services
 from pickup.models import PickupRequest
 from pickup.permissions import IsGiver, IsCollector, is_admin
 from pickup.serializers import (
+  MAX_DAYS_AHEAD,
   PickupCancelSerializer,
   PickupRequestCreateSerializer,
   PickupRequestListSerializer,
@@ -22,6 +23,7 @@ from pickup.serializers import (
 )
 from pickup.views import VALID_SCOPES, _apply_filters, _get_accessible_pickup
 from pickup.authentication import BearerTokenAuthentication
+from waste.models import Submission, WasteType
 
 Status = PickupRequest.Status
 
@@ -51,6 +53,36 @@ def _transition(request, pickup_id, new_status, note="", collector=None):
 
 
 # ---------- Giver ----------
+
+@api_view(["GET", "HEAD"])
+@authentication_classes(API_AUTHENTICATION)
+@permission_classes([IsAuthenticated, IsGiver])
+def pickup_options(request):
+  """Choices for the "new pickup" form, so the mobile app hard-codes nothing."""
+  waste_types = WasteType.objects.all()
+  if any(f.name == "is_active" for f in WasteType._meta.get_fields()):
+    waste_types = waste_types.filter(is_active=True)
+
+  return Response({
+    "max_days_ahead": MAX_DAYS_AHEAD,
+    "time_slots": [
+      {"value": value, "label": label}
+      for value, label in PickupRequest.TimeSlot.choices
+    ],
+    "incentive_allocations": [
+      {"value": value, "label": label}
+      for value, label in Submission.IncentiveAllocation.choices
+    ],
+    "waste_types": [
+      {
+        "id": waste_type.pk,
+        "name": waste_type.name,
+        "category": str(getattr(waste_type, "category", "") or ""),
+        "rate_per_kg": getattr(waste_type, "rate_per_kg", None),
+      }
+      for waste_type in waste_types
+    ],
+  })
 
 @api_view(["GET", "HEAD", "POST"])
 @authentication_classes(API_AUTHENTICATION)
