@@ -863,3 +863,227 @@ class WalletTransactionHistoryTests(WalletBaseTestCase):
 
         with self.assertRaises(Http404):
             transaction_detail(request, tx.pk)
+
+class WalletApiTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="api-wallet",
+            email="api-wallet@example.com",
+            password="secret",
+        )
+        self.other_user = User.objects.create_user(
+            username="api-wallet-other",
+            email="api-wallet-other@example.com",
+            password="secret",
+        )
+        self.wallet = Wallet.objects.create(
+            user=self.user, balance=Decimal("50000.00")
+        )
+        self.token = AuthToken.objects.create(user=self.user, key="wallet-token")
+        self.other_token = AuthToken.objects.create(
+            user=self.other_user, key="wallet-other-token"
+        )
+
+    def api(self, method, url, payload=None, token=None):
+        return getattr(self.client, method)(
+            url,
+            data=json.dumps(payload) if payload is not None else None,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token or self.token.key}",
+        )
+
+    def test_wallet_summary_matches_mobile_contract(self):
+        WalletTransaction.objects.create(
+            wallet=self.wallet,
+            transaction_type=WalletTransaction.Type.EARNING,
+            status=WalletTransaction.Status.SUCCESS,
+            amount=Decimal("25000.00"),
+            description="Insentif setoran",
+            reference="waste_submission:1",
+        )
+
+        response = self.api("get", reverse("wallet_api:wallet_detail"))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["balance"], "50000.00")
+        self.assertEqual(body["default_incentive"], "wallet")
+        self.assertEqual(len(body["transactions"]), 1)
+        self.assertEqual(body["transactions"][0]["type"], "earning")
+        self.assertEqual(body["transactions"][0]["amount"], "25000.00")
+        self.assertIsNone(body["last_withdrawal"])
+
+    def test_last_withdrawal_is_serialized(self):
+        WalletTransaction.objects.create(
+            wallet=self.wallet,
+            transaction_type=WalletTransaction.Type.WITHDRAWAL,
+            status=WalletTransaction.Status.PENDING,
+            amount=Decimal("10000.00"),
+            description="Penarikan saldo",
+            destination="BNI ••••7890",
+        )
+        WithdrawalRequest.objects.create(
+            wallet=self.wallet,
+            transaction=WalletTransaction.objects.get(),
+            destination_type="bank",
+            destination_name="BNI",
+            account_number="1234567890",
+            account_holder="Test User",
+            amount=Decimal("10000.00"),
+            transfer_fee=Decimal("0.00"),
+            service_fee=Decimal("200.00"),
+            total_deduction=Decimal("10200.00"),
+        )
+
+        body = self.api("get", reverse("wallet_api:wallet_detail")).json()
+
+        self.assertEqual(body["last_withdrawal"]["destination_name"], "BNI")
+        self.assertEqual(body["last_withdrawal"]["total_deduction"], "10200.00")
+        self.assertEqual(body["last_withdrawal"]["account_number"], "1234567890")
+        self.assertEqual(body["last_withdrawal"]["status"], "processing")
+
+    def test_requires_authentication(self):
+        response = self.client.get(reverse("wallet_api:wallet_detail"))
+        self.assertEqual(response.status_code, 401)
+
+    def test_wallets_are_scoped_to_their_owner(self):
+        Wallet.objects.create(user=self.other_user, balance=Decimal("10.00"))
+
+        body = self.api("get", reverse("wallet_api:wallet_detail")).json()
+        self.assertEqual(body["balance"], "50000.00")
+
+    def test_update_incentive_preference(self):
+        response = self.api(
+            "patch",
+            reverse("wallet_api:wallet_detail"),
+            {"default_incentive": "donation"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["default_incentive"], "donation")
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.default_incentive, "donation")
+
+    def test_create_withdrawal_returns_created_record(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:withdrawal_create"),
+            {
+                "destination_type": "bank",
+                "destination_name": "BNI",
+                "account_number": "1234567890",
+                "account_holder": "Test User",
+                "amount": "10000.00",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["amount"], "10000.00")
+        self.assertEqual(body["transfer_fee"], "0.00")
+        self.assertEqual(body["service_fee"], "200.00")
+        self.assertEqual(body["total_deduction"], "10200.00")
+        self.assertEqual(body["status"], "processing")
+
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("39800.00"))
+        self.assertEqual(self.wallet.total_withdrawn, Decimal("10000.00"))
+
+    def test_withdrawal_rejects_insufficient_balance(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:withdrawal_create"),
+            {
+                "destination_type": "bank",
+                "destination_name": "BCA",
+                "account_number": "1234567890",
+                "account_holder": "Test User",
+                "amount": "50000.00",
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Saldo tidak cukup", response.json()["detail"])
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("50000.00"))
+        self.assertEqual(WithdrawalRequest.objects.count(), 0)
+
+    def test_withdrawal_rejects_bad_destination_pair(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:withdrawal_create"),
+            {
+                "destination_type": "bank",
+                "destination_name": "GoPay",
+                "account_number": "1234567890",
+                "account_holder": "Test User",
+                "amount": "10000.00",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_withdrawal_rejects_bad_account_number(self):
+        for number in ["123", "123456789012345678901", "abcd1234"]:
+            payload = {
+                "destination_type": "bank",
+                "destination_name": "BNI",
+                "account_number": number,
+                "account_holder": "Test User",
+                "amount": "10000.00",
+            }
+            with self.subTest(account_number=number):
+                response = self.api(
+                    "post", reverse("wallet_api:withdrawal_create"), payload
+                )
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(WithdrawalRequest.objects.count(), 0)
+
+    def test_withdrawal_rejects_below_minimum(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:withdrawal_create"),
+            {
+                "destination_type": "bank",
+                "destination_name": "BNI",
+                "account_number": "1234567890",
+                "account_holder": "Test User",
+                "amount": "9999.99",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_donation_returns_created_record(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:donation_create"),
+            {"amount": "5000.00", "message": "Semoga bermanfaat."},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["amount"], "5000.00")
+        self.assertEqual(response.json()["message"], "Semoga bermanfaat.")
+
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("45000.00"))
+        self.assertEqual(self.wallet.total_donated, Decimal("5000.00"))
+        self.assertEqual(
+            Donation.objects.get().transaction.transaction_type, "donation"
+        )
+
+    def test_donation_rejects_insufficient_balance(self):
+        response = self.api(
+            "post",
+            reverse("wallet_api:donation_create"),
+            {"amount": "50000.01"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal("50000.00"))
+        self.assertEqual(Donation.objects.count(), 0)
+
+    def test_donation_rejects_below_minimum(self):
+        response = self.api(
+            "post", reverse("wallet_api:donation_create"), {"amount": "999.99"}
+        )
+        self.assertEqual(response.status_code, 400)
