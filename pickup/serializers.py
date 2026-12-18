@@ -235,6 +235,9 @@ class PickupRequestListSerializer(serializers.ModelSerializer):
   estimated_reward = serializers.DecimalField(
     max_digits=14, decimal_places=2, read_only=True
   )
+  actual_reward = serializers.DecimalField(
+    max_digits=14, decimal_places=2, read_only=True
+  )
 
   class Meta:
     model = PickupRequest
@@ -243,7 +246,8 @@ class PickupRequestListSerializer(serializers.ModelSerializer):
       "scheduled_date", "time_slot", "time_slot_display",
       "status", "status_display",
       "giver_name", "collector_name", "item_names",
-      "estimated_weight", "actual_weight", "estimated_reward",
+      "estimated_weight", "actual_weight",
+      "estimated_reward", "actual_reward",
       "created_at", "completed_at", "verified_at",
     ]
     read_only_fields = fields

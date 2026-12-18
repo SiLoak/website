@@ -22,7 +22,7 @@ from pickup.serializers import (
   PickupWeighingSerializer,
 )
 from pickup.views import VALID_SCOPES, _apply_filters, _get_accessible_pickup
-from pickup.authentication import BearerTokenAuthentication
+from auth.authentication import BearerTokenAuthentication
 from waste.models import Submission, WasteType
 
 Status = PickupRequest.Status

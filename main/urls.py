@@ -39,4 +39,6 @@ urlpatterns = [
     path('waste/', include('waste.urls')),
     path('wallet/', include('wallet.urls')),
     path('api/v1/pickup/', include('pickup.api_urls')),
+    path('api/v1/waste/', include('waste.api_urls')),
+    path('api/v1/wallet/', include('wallet.api_urls')),
 ]
